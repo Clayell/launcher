@@ -13,10 +13,17 @@ namespace KSP.Retooled.Patch.Models.Manifest;
 /// </summary>
 public sealed class PatchManifest
 {
-    public const int CURRENT_VERSION = 3;
+    public const int CURRENT_VERSION = 4;
     /// <summary>
-    /// The oldest manifest a reader still accepts; version 3 only added <see cref="CopiedPaths"/>.
+    /// The oldest manifest version that a reader still accepts.
     /// </summary>
+    ///
+    /// <remarks>
+    /// * Version 3 added <see cref="CopiedPaths" />.
+    /// * Version 4 added support for UnityFS bundles: it made it so that
+    ///   <see cref="SourceFile.Path" /> can refer to files inside a bundle, and
+    ///   output bundles get recompressed (see <see cref="OutputFile.Bundle"/>).
+    /// </remarks>
     public const int OLDEST_VERSION = 2;
 
     public int Version { get; set; } = CURRENT_VERSION;
