@@ -5,6 +5,9 @@ using System.Text.Json;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using HanumanInstitute.MvvmDialogs;
+using HanumanInstitute.MvvmDialogs.FileSystem;
+using KSP.Retooled.Launcher.App.Extensions;
 using KSP.Retooled.Launcher.App.Updater;
 using KSP.Retooled.Launcher.Common;
 using KSP.Retooled.Launcher.Common.Exceptions;
@@ -12,15 +15,20 @@ using KSP.Retooled.Launcher.Installs;
 using KSP.Retooled.Launcher.Patches;
 using KSP.Retooled.Launcher.Releases;
 using KSP.Retooled.Launcher.Releases.GitHub;
+using KSP.Retooled.Launcher.Services;
 using KSP.Retooled.Launcher.Settings;
 using KSP.Retooled.Launcher.Utils;
 using KSP.Retooled.Patch.Exceptions;
 
 namespace KSP.Retooled.Launcher.App.ViewModels;
 
-public sealed partial class MainViewModel : ObservableObject
+public sealed partial class MainViewModel : ViewModelBase
 {
-    private readonly IDialogs dialogs;
+    private static readonly string ExecutableNames = string.Join(" or ", KspInstall.PlayerFileNames);
+
+    private readonly IWebLauncherService webLauncherService;
+    private readonly IDialogService dialogService;
+
     // a short connect timeout, so an unreachable GitHub turns to the mirror quickly
     private readonly HttpClient http = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(15) })
     {
@@ -36,10 +44,11 @@ public sealed partial class MainViewModel : ObservableObject
     private ReleaseCatalog catalog = ReleaseCatalog.Empty;
     private CancellationTokenSource? releaseRefresh;
 
-    public MainViewModel(LauncherSettings settings, IDialogs dialogs)
+    public MainViewModel(LauncherSettings settings, IDialogService dialogService, IWebLauncherService webLauncherService)
     {
         this.settings = settings;
-        this.dialogs = dialogs;
+        this.dialogService = dialogService;
+        this.webLauncherService = webLauncherService;
         this.updater = new LauncherUpdater(this.token);
         Append(Title);
         this.InstallPath = settings.InstallPath is { } saved ? KspInstall.Inspect(saved).Path : string.Empty;
@@ -51,11 +60,13 @@ public sealed partial class MainViewModel : ObservableObject
 
         this.Channel = settings.Repository ?? LauncherInfo.DEFAULT_REPOSITORY;
         Inspect();
+
+        this.StartCommand.Execute(null);
     }
 
     public static string Title => $"KSP Retooled Launcher {LauncherInfo.Version}";
 
-    public ObservableCollection<ReleaseItem> Releases { get; } = [];
+    public ObservableCollection<ReleaseItemViewModel> Releases { get; } = [];
 
     public ObservableCollection<string> DetectedInstalls { get; } = [];
 
@@ -90,7 +101,7 @@ public sealed partial class MainViewModel : ObservableObject
     private partial InstallInfo? Install { get; set; }
 
     [ObservableProperty]
-    public partial ReleaseItem? SelectedRelease { get; set; }
+    public partial ReleaseItemViewModel? SelectedRelease { get; set; }
 
     [ObservableProperty]
     public partial bool IsBusy { get; private set; }
@@ -221,7 +232,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     private bool Idle => !this.IsBusy;
 
-    public async Task StartAsync()
+    [RelayCommand]
+    private async Task StartAsync()
     {
         Task update = CheckForLauncherUpdateAsync();
         if (string.IsNullOrWhiteSpace(this.InstallPath))
@@ -328,7 +340,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     // ReSharper disable once UnusedParameterInPartialMethod
-    partial void OnSelectedReleaseChanged(ReleaseItem? value) => Changed();
+    partial void OnSelectedReleaseChanged(ReleaseItemViewModel? value) => Changed();
 
     // ReSharper disable once UnusedParameterInPartialMethod
     partial void OnIsBusyChanged(bool value) => Changed();
@@ -336,30 +348,10 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(Idle))]
     private async Task BrowseAsync()
     {
-        string? folder;
-        // KSP.app is a folder, which Avalonia's file picker leaves out of what it returns
-        if (Platform.Current is Platform.MACOS)
+        string? folderPath = await BrowseInstallFolder();
+        if (folderPath is not null)
         {
-            folder = await this.dialogs.PickFolderAsync("Choose your KSP 1.12.5 folder");
-        }
-        else
-        {
-            // we leave out KSP.app because the file picker can't select a folder
-            List<string> names =
-            [
-                ..KspInstall
-                 .PlatformsOn(Platform.Current)
-                 .Where(p => p is not Platform.MACOS)
-                 .Select(p => p.PlayerName)
-            ];
-
-            string? player = await this.dialogs.PickPlayerAsync($"Select {string.Join(" or ", names)} in your KSP 1.12.5 folder", names);
-            folder = Path.GetDirectoryName(player);
-        }
-
-        if (folder is not null)
-        {
-            this.InstallPath = folder;
+            this.InstallPath = folderPath;
         }
     }
 
@@ -442,9 +434,8 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(Idle))]
     private async Task OpenSettingsAsync()
     {
-        SettingsViewModel edited = new(this.settings);
         ReleaseMirror mirror = this.settings.PreferredMirror;
-        if (!await this.dialogs.ShowSettingsAsync(edited) || !edited.ApplyTo(this.settings))
+        if (!await this.dialogService.ShowSettingsAsync(this, this.settings))
         {
             return;
         }
@@ -459,20 +450,16 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(Idle))]
     private async Task AddChannelAsync()
     {
-        string? channel = await this.dialogs.PromptAsync("Add a release channel",
-                                                         "The GitHub repository whose releases to offer.",
-                                                         "Add",
-                                                         "owner/name");
+        string channel = await this.dialogService.PromptAsync(this, "Add a release channel",
+                                                              "The GitHub repository whose releases to offer.",
+                                                              "owner/name");
 
-        if (string.IsNullOrWhiteSpace(channel))
-        {
-            return;
-        }
+        if (string.IsNullOrWhiteSpace(channel)) return;
 
         channel = channel.Trim();
         if (!GitHubReleaseSource.IsValidRepository(channel))
         {
-            await this.dialogs.AlertAsync("Add a release channel", $"'{channel}' is not a GitHub repository (owner/name).");
+            await this.dialogService.AlertAsync(this, "Add a release channel", $"'{channel}' is not a GitHub repository (owner/name).");
             return;
         }
 
@@ -498,30 +485,28 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanInstall))]
     private async Task InstallSelectedAsync()
     {
-        if (this.SelectedRelease is null)
-        {
-            return;
-        }
+        if (this.SelectedRelease is null) return;
 
         Release release = this.SelectedRelease.Release;
         InstallAction action = this.catalog.ActionFor(release, this.InstalledTag, this.InstalledSha256);
-        if (
-            release.Prerelease
-         && !await this.dialogs.ConfirmAsync("Pre-release",
-                                             $"{release.Tag} is a pre-release and may be unstable. Your saves folder is copied to saves-backup before it is installed.",
-                                             "Install anyway"))
+        if (release.Prerelease)
         {
-            return;
+            DialogResult result = await this.dialogService.ConfirmAsync(this, "Pre-release",
+                                                                        $"""
+                                                                         {release.Tag} is a pre-release and may be unstable. Your saves folder is copied to saves-backup before it is installed.
+                                                                         Do you wish to install it anyway?
+                                                                         """);
+            if (result is not DialogResult.CONFIRM) return;
         }
 
-        if (
-            action == InstallAction.DOWNGRADE
-         && !await this.dialogs.ConfirmAsync("Downgrade",
-                                             $"Saves made with {this.Install?.Release?.Tag} may not load in {release.Tag}. Your saves folder is copied to saves-backup first.",
-                                             "Downgrade")
-        )
+        if (action is InstallAction.DOWNGRADE)
         {
-            return;
+            DialogResult result = await this.dialogService.ConfirmAsync(this, "Downgrade",
+                                                                        $"""
+                                                                         Saves made with {this.Install?.Release?.Tag} may not load in {release.Tag}. Your saves folder is copied to saves-backup first.
+                                                                         Would you like to downgrade?
+                                                                         """);
+            if (result is not DialogResult.CONFIRM) return;
         }
 
         await RunAsync(this.ActionLabel, (service, progress, cancellationToken) =>
@@ -531,29 +516,27 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand(CanExecute = nameof(CanInstallFile))]
     private async Task InstallFileAsync()
     {
-        string? file = await this.dialogs.PickPatchFileAsync("Choose a KSP Retooled patch file");
+        IDialogStorageFile? file = await this.dialogService.PickPatchFileAsync(this, "Choose a KSP Retooled patch file");
         if (file is null)
         {
             return;
         }
 
-        await RunAsync($"Installing {Path.GetFileName(file)}",
-                       (service, progress, cancellationToken) =>
-                           service.InstallFileAsync(this.InstallPath, file, this.catalog, progress, cancellationToken));
+        await RunAsync($"Installing {file.Name}", (service, progress, cancellationToken) =>
+                           service.InstallFileAsync(this.InstallPath, file.LocalPath, this.catalog, progress, cancellationToken));
     }
 
     [RelayCommand(CanExecute = nameof(CanUninstall))]
     private async Task UninstallAsync()
     {
-        if (!await this.dialogs.ConfirmAsync("Uninstall KSP Retooled",
-                                             "This restores the stock KSP files. Your saves will be kept and will be compatible with the stock version of the game.",
-                                             "Uninstall"))
-        {
-            return;
-        }
+        DialogResult result = await this.dialogService.ConfirmAsync(this, "Uninstall KSP Retooled",
+                                                                    """
+                                                                    This restores the stock KSP files. Your saves will be kept and will be compatible with the stock version of the game.
+                                                                    Proceed with the uninstallation?
+                                                                    """);
+        if (result is not DialogResult.CONFIRM) return;
 
-        await RunAsync("Uninstalling",
-                       (service, progress, _) => service.UninstallAsync(this.InstallPath, progress));
+        await RunAsync("Uninstalling", (service, progress, _) => service.UninstallAsync(this.InstallPath, progress));
     }
 
     [RelayCommand(CanExecute = nameof(CanPlay))]
@@ -581,10 +564,9 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
-        if (!await this.dialogs.OpenUrlAsync(release.PageUrl))
+        if (!await this.webLauncherService.OpenUrlAsync(release.PageUrl))
         {
-            await this.dialogs.AlertAsync("New launcher",
-                                          $"No browser could be opened. Launcher {release.Tag} is at {release.PageUrl}");
+            await this.dialogService.AlertAsync(this, "New launcher", $"No browser could be opened. Launcher {release.Tag} is at {release.PageUrl}");
         }
     }
 
@@ -601,8 +583,7 @@ public sealed partial class MainViewModel : ObservableObject
         catch (Exception e)
         {
             Append($"could not update the launcher: {e.Message}");
-            await this.dialogs.AlertAsync("New launcher",
-                                          "The new launcher could not be installed. It will be tried again the next time the launcher starts.");
+            await this.dialogService.AlertAsync(this, "New launcher", "The new launcher could not be installed. It will be tried again the next time the launcher starts.");
         }
     }
 
@@ -616,11 +597,7 @@ public sealed partial class MainViewModel : ObservableObject
         this.DownloadedLauncher = null;
     }
 
-    private async Task RunAsync(string what,
-                                Func<LauncherService,
-                                    IProgress<LauncherProgress>,
-                                    CancellationToken,
-                                    Task<InstallInfo>> work)
+    private async Task RunAsync(string what, Func<LauncherService, IProgress<LauncherProgress>, CancellationToken, Task<InstallInfo>> work)
     {
         this.IsBusy                = true;
         this.cancel                = new CancellationTokenSource();
@@ -657,7 +634,7 @@ public sealed partial class MainViewModel : ObservableObject
                 Append("the KSP folder is not writable by this user; move the game somewhere writable or run the launcher with more rights");
             }
 
-            await this.dialogs.AlertAsync($"{what} failed", e.Message);
+            await this.dialogService.AlertAsync(this, $"{what} failed", e.Message);
         }
         finally
         {
@@ -689,7 +666,7 @@ public sealed partial class MainViewModel : ObservableObject
         this.Releases.Clear();
         foreach (Release r in this.catalog.Visible(this.IncludePrereleases, installed))
         {
-            this.Releases.Add(new ReleaseItem(r, r.Tag == installed, r == latest, r.PatchFor(this.PatchPlatform) is not null));
+            this.Releases.Add(new ReleaseItemViewModel(r, r.Tag == installed, r == latest, r.PatchFor(this.PatchPlatform) is not null));
         }
 
         // keep the user's pick; otherwise offer the upgrade, else the installed release, else the newest
@@ -746,6 +723,19 @@ public sealed partial class MainViewModel : ObservableObject
     {
         this.log.AppendLine(line);
         this.Log = this.log.ToString();
+    }
+
+    private async Task<string?> BrowseInstallFolder()
+    {
+        // KSP.app is a folder, which Avalonia's file picker leaves out of what it returns
+        if (Platform.Current is Platform.MACOS)
+        {
+            IDialogStorageFolder? folder = await this.dialogService.PickFolderAsync(this, "Choose your KSP 1.12.5 folder");
+            return folder?.LocalPath;
+        }
+
+        IDialogStorageFile? file = await this.dialogService.PickPlayerAsync(this, $"Select {ExecutableNames} in your KSP 1.12.5 folder");
+        return Path.GetDirectoryName(file?.LocalPath);
     }
 
     /// <summary>

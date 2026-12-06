@@ -1,6 +1,6 @@
+using System.Collections.ObjectModel;
 using System.Security;
 using System.Text.Json;
-using FastEnumUtility;
 using KSP.Retooled.Launcher.Common;
 using KSP.Retooled.Patch.Models.Journal;
 
@@ -10,11 +10,20 @@ public static class KspInstall
 {
     private const string MARKER_FILE = InstallJournal.DIRECTORY + "/launcher.json";
 
+    public static ReadOnlyCollection<string> PlayerFileNames { get; } =
+    [
+        ..PlatformsOn(Platform.Current)
+         .Where(p => p is not Platform.MACOS)
+         .Select(p => p.PlayerName)
+    ];
+
+    public static ReadOnlyCollection<string> PlayerFileExtensions { get; } = [..PlayerFileNames.Select(Path.GetExtension)!];
+
     /// <summary>
     /// Platforms with <paramref name="host"/> moved to the front. If a folder has game executables for
     /// more than one platform, the launcher uses the first platform in this order.
     /// </summary>
-    public static IReadOnlyList<Platform> PlatformsOn(Platform host) => [..Platform.All.OrderBy(p => p != host)];
+    private static IEnumerable<Platform> PlatformsOn(Platform host) => Platform.All.OrderBy(p => p != host);
 
     /// <summary>
     /// The platform of the patch that the launcher should apply to <paramref name="info"/>. This is the install's own

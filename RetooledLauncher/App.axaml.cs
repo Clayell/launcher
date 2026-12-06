@@ -1,28 +1,34 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using CommunityToolkit.Mvvm.DependencyInjection;
+using HanumanInstitute.MvvmDialogs;
+using HanumanInstitute.MvvmDialogs.Avalonia;
+using KSP.Retooled.Launcher.App.Extensions;
 using KSP.Retooled.Launcher.App.MarkView;
+using KSP.Retooled.Launcher.App.Resolvers;
+using KSP.Retooled.Launcher.App.Services;
 using KSP.Retooled.Launcher.App.ViewModels;
-using KSP.Retooled.Launcher.App.Views;
-using KSP.Retooled.Launcher.Settings;
+using KSP.Retooled.Launcher.Services;
 using Markdig;
 using MarkView.Avalonia;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace KSP.Retooled.Launcher.App;
 
 public sealed class App : Application
 {
+    /// <inheritdoc />
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
+    /// <inheritdoc />
     public override void OnFrameworkInitializationCompleted()
     {
-        if (this.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        if (Design.IsDesignMode)
         {
-            MainWindow window = new();
-            MainViewModel model = new(LauncherSettings.Load(), window);
-            window.DataContext =  model;
-            desktop.MainWindow =  window;
-            window.Opened      += async (_, _) => await model.StartAsync();
+            base.OnFrameworkInitializationCompleted();
+            return;
         }
 
         MarkdownViewerDefaults.Extensions.Add(new DisableImagesExtension());
@@ -30,6 +36,38 @@ public sealed class App : Application
                                                                        .UseAutoLinks()
                                                                        .Build();
 
+        ServiceCollection services = new();
+        services.AddRetooledServices()
+                .AddRetooledViewModels()
+                .AddSingleton<IWebLauncherService, AvaloniaWebLauncherService>()
+                .AddSingleton<IDialogService>(provider =>
+                 {
+                     IViewLocator viewLocator = new RetooledViewLocator();
+                     IDialogFactory dialogFactory = new DialogFactory().AddMessageBox();
+                     DialogManager dialogManager = new(viewLocator, dialogFactory);
+                     return new DialogService(dialogManager, provider.GetService);
+                 });
+
+        Ioc.Default.ConfigureServices(services.BuildServiceProvider());
+
+        IDialogService dialogService = Ioc.Default.GetRequiredService<IDialogService>();
+        dialogService.Show(null, dialogService.CreateViewModel<MainViewModel>());
+
         base.OnFrameworkInitializationCompleted();
+    }
+
+    /// <summary>
+    /// Gets the current application TopLevel
+    /// </summary>
+    /// <returns>Top level app</returns>
+    /// <exception cref="InvalidOperationException">If the application lifetime does not allow getting a top level</exception>
+    internal static TopLevel? GetTopLevel()
+    {
+        return Current?.ApplicationLifetime switch
+        {
+            IClassicDesktopStyleApplicationLifetime desktop => desktop.MainWindow,
+            ISingleViewApplicationLifetime viewApp          => TopLevel.GetTopLevel(viewApp.MainView),
+            _                                               => throw new InvalidOperationException("Current application lifetime does not support getting the TopLevel")
+        };
     }
 }
