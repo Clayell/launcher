@@ -5,6 +5,7 @@ using KSP.Retooled.Launcher.Releases.GitHub;
 using KSP.Retooled.Launcher.Settings;
 using KSP.Retooled.Launcher.Tests.Mocking;
 using KSP.Retooled.Launcher.Utils;
+using Microsoft.Extensions.Logging.Testing;
 using Xunit;
 
 namespace KSP.Retooled.Launcher.Tests;
@@ -26,6 +27,11 @@ public sealed class MirrorTests
                                              ] } ]
                                          """;
 
+    private readonly FakeLogger<MirroredReleaseSource> logger = new(FakeLogCollector.Create(new FakeLogCollectorOptions
+    {
+        OutputSink = Console.WriteLine
+    }));
+
     [Theory, InlineData("KSP1Retooled/retooled", "ksp1retooled/retooled"), InlineData("ksp1retooled/RETOOLED", "ksp1retooled/retooled"), InlineData("o/r", null)]
     public void OnlyTheDEFAULT_REPOSITORYHasAMirror(string repository, string? mirror) => Assert.Equal(mirror, LauncherInfo.MirrorOf(repository));
 
@@ -45,7 +51,7 @@ public sealed class MirrorTests
 
         Release release = Assert.Single(await new GitCodeReleaseSource(new HttpClient(http),
                                                                        LauncherInfo.DEBUG_CHANNEL,
-                                                                       LauncherInfo.DEFAULT_MIRROR).GetReleasesAsync());
+                                                                       LauncherInfo.DEFAULT_MIRROR).GetReleasesAsync(TestContext.Current.CancellationToken));
 
         Assert.Equal(LauncherInfo.DEBUG_CHANNEL, release.Channel);
         Assert.True(release.Prerelease);
@@ -65,7 +71,7 @@ public sealed class MirrorTests
 
         IReadOnlyList<Release> releases = await MirroredReleaseSource
                                                .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY)
-                                               .GetReleasesAsync();
+                                               .GetReleasesAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["v1"], releases.Select(r => r.Tag));
         Assert.DoesNotContain(http.requests, r => r.RequestUri!.Host.EndsWith("gitcode.com"));
@@ -77,15 +83,16 @@ public sealed class MirrorTests
         FakeHttp http = new();
         http.routes[GIT_HUB_LIST] = () => throw new HttpRequestException("no route to host");
         http.Json(GIT_CODE_LIST, GIT_CODE_JSON);
-        List<string> logged = [];
 
         IReadOnlyList<Release> releases = await MirroredReleaseSource
-                                               .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY, log: logged.Add)
-                                               .GetReleasesAsync();
+                                               .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY, logger: this.logger)
+                                               .GetReleasesAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["1.13.0-rc6"], releases.Select(r => r.Tag));
         Assert.All(releases, r => Assert.Equal(LauncherInfo.DEFAULT_REPOSITORY, r.Channel));
-        Assert.Contains(logged, l => l.Contains("no route to host"));
+
+        IReadOnlyList<FakeLogRecord> records = this.logger.Collector.GetSnapshot();
+        Assert.Contains(records, record => record.Message.Contains("no route to host", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -97,7 +104,7 @@ public sealed class MirrorTests
         LauncherException error = await Assert.ThrowsAsync<LauncherException>(() =>
                                                                                   MirroredReleaseSource
                                                                                      .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY)
-                                                                                     .GetReleasesAsync());
+                                                                                     .GetReleasesAsync(TestContext.Current.CancellationToken));
 
         Assert.Contains("no route to host", error.Message);
         Assert.Contains("gitcode.com/ksp1retooled/retooled", error.Message);
@@ -112,7 +119,7 @@ public sealed class MirrorTests
 
         IReadOnlyList<Release> releases = await MirroredReleaseSource
                                                .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY, preferred: ReleaseMirror.GIT_CODE)
-                                               .GetReleasesAsync();
+                                               .GetReleasesAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["1.13.0-rc6"], releases.Select(r => r.Tag));
         Assert.Single(http.requests);
@@ -126,7 +133,7 @@ public sealed class MirrorTests
 
         IReadOnlyList<Release> releases = await MirroredReleaseSource
                                                .For(new HttpClient(http), LauncherInfo.DEFAULT_REPOSITORY, preferred: ReleaseMirror.GIT_CODE)
-                                               .GetReleasesAsync();
+                                               .GetReleasesAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["v1"], releases.Select(r => r.Tag));
     }

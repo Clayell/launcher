@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:mv="using:MarkView.Avalonia"
-        x:Class="KSP.Retooled.Launcher.App.Views.MainWindow"
+        x:Class="KSP.Retooled.Launcher.App.Views.Windows.MainWindow"
         x:DataType="MainViewModel"
         Title="{Binding Title}"
         Width="900"
@@ -108,12 +108,18 @@
 
         <!-- log -->
         <Expander DockPanel.Dock="Bottom" Header="Log" Margin="0,12,0,0" HorizontalAlignment="Stretch">
-            <TextBox Text="{Binding Log}"
-                     IsReadOnly="True"
-                     Height="140"
-                     FontFamily="{DynamicResource ContentControlThemeFontFamily}"
-                     TextWrapping="Wrap"
-                     CaretIndex="{Binding Log.Length, Mode=OneWay}" />
+            <ScrollViewer x:Name="LogScrollViewer"
+                          Height="140"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <ItemsControl ItemsSource="{Binding LogBuffer}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </ScrollViewer>
         </Expander>
 
         <!-- releases -->

@@ -7,10 +7,8 @@ using HanumanInstitute.MvvmDialogs;
 using HanumanInstitute.MvvmDialogs.Avalonia;
 using KSP.Retooled.Launcher.App.Extensions;
 using KSP.Retooled.Launcher.App.MarkView;
-using KSP.Retooled.Launcher.App.Resolvers;
-using KSP.Retooled.Launcher.App.Services;
-using KSP.Retooled.Launcher.App.ViewModels;
-using KSP.Retooled.Launcher.Services;
+using KSP.Retooled.Launcher.App.Templates;
+using KSP.Retooled.Launcher.App.ViewModels.Windows;
 using Markdig;
 using MarkView.Avalonia;
 using Microsoft.Extensions.DependencyInjection;
@@ -39,12 +37,13 @@ public sealed class App : Application
         ServiceCollection services = new();
         services.AddRetooledServices()
                 .AddRetooledViewModels()
-                .AddSingleton<IWebLauncherService, AvaloniaWebLauncherService>()
+                .AddRetooledLogging()
+                .AddRetooledHttpClients()
                 .AddSingleton<IDialogService>(provider =>
                  {
-                     IViewLocator viewLocator = new RetooledViewLocator();
+                     IViewLocator viewLocator     = new RetooledViewLocator();
                      IDialogFactory dialogFactory = new DialogFactory().AddMessageBox();
-                     DialogManager dialogManager = new(viewLocator, dialogFactory);
+                     DialogManager dialogManager  = new(viewLocator, dialogFactory);
                      return new DialogService(dialogManager, provider.GetService);
                  });
 

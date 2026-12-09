@@ -1,13 +1,24 @@
 using Avalonia;
+using KSP.Retooled.Launcher.App.Extensions;
+using KSP.Retooled.Launcher.App.Logging;
 using KSP.Retooled.Launcher.Utils;
+using Microsoft.Extensions.Configuration;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
 using Velopack;
 
 namespace KSP.Retooled.Launcher.App;
 
 internal static class Program
 {
+    /// <summary>
+    /// App-wide observable Serilog sink
+    /// </summary>
+    internal static SerilogObservableSink LogBuffer { get; } = new();
+
     [STAThread]
-    private static void Main(string[] args)
+    private static int Main(string[] args)
     {
         // Has to come first: the installer starts the app with hook arguments, and the process exits inside Run().
         // Elsewhere, replacing the app can need an admin prompt, which should not appear unasked at every start.
@@ -21,19 +32,51 @@ internal static class Program
 
         velopack.Run();
 
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        // Create configuration and fix log path
+        IConfiguration configuration = GetConfiguration(out Exception? configurationException);
+
+        // Setup logger
+        Log.Logger = CreateLogger(configuration);
+
+        // If the configuration raised an exception, log it now
+        if (configurationException is not null)
+        {
+            Log.Error(configurationException, "Error while trying to load app configuration");
+        }
+
+        try
+        {
+            // Run app
+            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        }
+        catch (Exception e)
+        {
+            // Log any fatal errors
+            Log.Fatal(e, "Fatal exception while running the Avalonia app");
+            return 1;
+        }
+        finally
+        {
+            Log.CloseAndFlush();
+        }
     }
 
-    // also used by the visual designer
+    /// <summary>
+    /// DO NOT REMOVE
+    /// Also used by the visual designer
+    /// </summary>
+    /// <returns>The Avalonia app builder</returns>
     private static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
                                                               .UsePlatformDetect()
                                                               .WithInterFont()
                                                               .WithDataAnnotationsValidation()
-                                                              .LogToTrace();
+                                                              .LogToSerilog();
 
-    // Velopack removes only its own folder, so the settings and patch cache would outlive the launcher. Patched games
-    // keep their stock files in <ksp>/.retooled, so they don't need the cache to be restored. A file that can't be
-    // deleted must not stop the uninstall.
+    /// <summary>
+    /// Velopack removes only its own folder, so the settings and patch cache would outlive the launcher. Patched games
+    /// keep their stock files in %ksp%/.retooled, so they don't need the cache to be restored. A file that can't be
+    /// deleted must not stop the uninstall.
+    /// </summary>
     private static void RemoveData()
     {
         try
@@ -49,9 +92,67 @@ internal static class Program
                 Directory.Delete(parent);
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            // ignored
+            Console.Error.WriteLine($"Velopack error while removing application data\n[{e.GetType().Name}]: {e.Message}\n{e.StackTrace}");
         }
+    }
+
+    /// <summary>
+    /// Builds the app configuration
+    /// </summary>
+    /// <param name="configurationException">Any exception raised by the builder</param>
+    /// <returns>The built configuration</returns>
+    private static IConfiguration GetConfiguration(out Exception? configurationException)
+    {
+        configurationException = null;
+        IConfigurationBuilder builder = new ConfigurationBuilder();
+        IConfiguration configuration = builder.Build();
+
+        try
+        {
+            // Rebuild with appsettings files, will override default configuration previously set
+            configuration = builder.SetBasePath(AppContext.BaseDirectory)
+                                   .AddJsonFile("appsettings.json", optional: true, reloadOnChange: false)
+                                   .Build();
+#if DEBUG
+            // Try adding development environment app settings
+            configuration = builder.AddJsonFile("appsettings.Development.json", optional: true, reloadOnChange: false)
+                                   .Build();
+#endif
+        }
+        catch (Exception e)
+        {
+            // Cache exception for future logging
+            configurationException = e;
+        }
+
+        return configuration;
+    }
+
+    private static Logger CreateLogger(IConfiguration configuration)
+    {
+#if DEBUG
+        string baseLogDirectory = OperatingSystem.IsWindows() ? AppContext.BaseDirectory : LauncherInfo.DataDirectory;
+#else
+        string baseLogDirectory = LauncherInfo.DataDirectory;
+#endif
+
+        return new LoggerConfiguration()
+              .ReadFrom.Configuration(configuration)
+              .Enrich.FromLogContext()
+              .WriteTo.File(path: Path.Combine(baseLogDirectory, "logs", "log-.txt"),
+                            rollingInterval: RollingInterval.Day,
+                            retainedFileCountLimit: 7,
+                            fileSizeLimitBytes: 10485760, // 10Mb
+                            rollOnFileSizeLimit: true)
+              .WriteTo.Logger(loggerConfiguration =>
+               {
+                   loggerConfiguration.WriteTo.Sink(LogBuffer)
+                                      .Filter.ByExcluding(logEvent => logEvent.Properties.TryGetValue("SourceContext", out LogEventPropertyValue? value)
+                                                                   && value is ScalarValue { Value: string sourceContext }
+                                                                   && sourceContext.StartsWith("Avalonia.", StringComparison.OrdinalIgnoreCase));
+               })
+              .CreateLogger();
     }
 }
